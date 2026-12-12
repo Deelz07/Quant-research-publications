@@ -20,7 +20,8 @@ export function RoundBar({
   onNext: () => void;
 }) {
   const left = Math.ceil(secondsLeft / 1000);
-  const fraction = !running && !done ? 1 : seconds <= 0 ? 0 : secondsLeft / (seconds * 1000);
+  const timed = seconds > 0;
+  const fraction = !running && !done ? 1 : !timed ? 1 : secondsLeft / (seconds * 1000);
   return (
     <div className="flex flex-wrap items-center gap-3">
       <div className="min-w-36 flex-1">
@@ -28,7 +29,9 @@ export function RoundBar({
           <span>
             Round {round} <span className="text-dim">/ {rounds}</span>
           </span>
-          <span className={done ? "text-gold" : "text-ink"}>{done ? "Done" : running ? `${left}s` : "Ready"}</span>
+          <span className={done ? "text-gold" : "text-ink"}>
+            {done ? "Done" : running ? (timed ? `${left}s` : "Open") : "Ready"}
+          </span>
         </div>
         <div className="mt-2 h-1.5 bg-raise">
           <div className="h-full bg-gold" style={{ width: `${Math.max(0, Math.min(100, fraction * 100))}%` }} />

@@ -5,6 +5,7 @@ import { Desk } from "../components/Desk.tsx";
 import { Header } from "../components/Header.tsx";
 import { ScorePanel } from "../components/ScorePanel.tsx";
 import { formatPnl } from "../lib/format.ts";
+import { loadLevelMarks, markLevel, type LevelMarks } from "../lib/levelProgress.ts";
 import { loadScores, recordScore, type ScoreField, type Scorebook } from "../lib/scores.ts";
 import { buttonClass, buttonOnClass } from "../lib/styles.ts";
 import { useAlgo } from "../lib/useAlgo.ts";
@@ -13,6 +14,7 @@ import { replayTo } from "../sim/replay.ts";
 import type { DatasetName } from "../sim/protocol.ts";
 import type { Order, Side } from "../sim/types.ts";
 import { EtfGuide } from "../weeks/EtfGuide.tsx";
+import { etfLevelById, etfLevels, gradeTape } from "../weeks/etfLevels.ts";
 import { isPlayable, weekById, type WeekDefinition } from "../weeks/registry.ts";
 import { TutorialGuide } from "../weeks/TutorialGuide.tsx";
 import { templateFor } from "../weeks/templates.ts";
@@ -77,10 +79,15 @@ function WeekSession({
     manualTestUrl: string;
   };
 }) {
+  const [levelId, setLevelId] = useState(etfLevels[0].id);
+  const level = week.kind === "etf" ? etfLevelById(levelId) : null;
+  const phases = level?.phases ?? 1;
+  const roundSeconds = level?.seconds ?? ROUND_MS / 1000;
+  const [marks, setMarks] = useState<LevelMarks>(() => loadLevelMarks());
   const train = useTape(week.trainUrl);
   const test = useTape(week.testUrl);
-  const manualTrain = useTape(week.manualTrainUrl);
-  const manualTest = useTape(week.manualTestUrl);
+  const manualTrain = useTape(level?.trainUrl ?? week.manualTrainUrl);
+  const manualTest = useTape(level?.testUrl ?? week.manualTestUrl);
   const [tab, setTab] = useState<Tab>("guide");
   const [dataset, setDataset] = useState<DatasetName>("train");
   const [playing, setPlaying] = useState(false);
@@ -146,7 +153,24 @@ function WeekSession({
   const orders = tab === "code" ? (session.algo ?? EMPTY_ORDERS) : session.manual;
   const atEnd = Boolean(algoTape && session.algoCursor >= algoTape.length - 1);
   const isPlaying = tab === "code" && playing && !atEnd;
-  const roundIndex = session.manualCursor;
+  const roundIndex = Math.floor(session.manualCursor / phases);
+  const roundCount = manualTape ? Math.floor(manualTape.length / phases) : 6;
+  const halt = level ? (dataset === "train" ? level.haltTrain : level.haltTest) : null;
+
+  const manualRef = useRef(session.manual);
+  const finishRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    manualRef.current = session.manual;
+    finishRef.current = () => {
+      setRoundOn(false);
+      setRoundLeft(0);
+      setManualDone((prev) => ({ ...prev, [dataset]: true }));
+      if (!level || !manualTape) return;
+      const result = gradeTape(level, dataset, manualTape, manualRef.current);
+      if (result.passed) setMarks(markLevel(level.id, dataset));
+    };
+  });
 
   useEffect(() => {
     localStorage.setItem(storageKey, code);
@@ -170,36 +194,44 @@ function WeekSession({
     return () => window.clearInterval(timer);
   }, [algoTape, dataset, isPlaying, speed]);
 
-  // clock bumps only when a round starts. Clicks update the session and must not restart the 30s.
+  // clock bumps when a round starts. A phase change inside the round must not restart it.
   useEffect(() => {
-    if (tab !== "trade" || !roundOn || !manualTape) return;
+    if (tab !== "trade" || !roundOn || !manualTape || roundSeconds <= 0) return;
     const started = performance.now();
-    const index = roundIndex;
-    const last = manualTape.length - 1;
+    const total = roundSeconds * 1000;
+    const origin = roundIndex * phases;
+    const currentRound = roundIndex;
+    const lastRound = Math.floor(manualTape.length / phases) - 1;
     let settled = false;
     const timer = window.setInterval(() => {
-      const left = Math.max(0, ROUND_MS - (performance.now() - started));
+      const elapsed = performance.now() - started;
+      const left = Math.max(0, total - elapsed);
       setRoundLeft(left);
+      if (phases > 1 && left > 0) {
+        const nextPhase = Math.min(phases - 1, Math.floor((elapsed / total) * phases));
+        const nextTick = origin + nextPhase;
+        setSessions((prev) => {
+          const current = prev[dataset];
+          if (current.manualCursor === nextTick) return prev;
+          return { ...prev, [dataset]: { ...current, manualCursor: nextTick } };
+        });
+      }
       if (left > 0 || settled) return;
       settled = true;
       window.clearInterval(timer);
-      if (index >= last) {
-        setRoundOn(false);
-        setManualDone((prev) => ({ ...prev, [dataset]: true }));
+      if (currentRound >= lastRound) {
+        finishRef.current();
         return;
       }
-      setSessions((prev) => {
-        const current = prev[dataset];
-        return {
-          ...prev,
-          [dataset]: { ...current, manualCursor: Math.min(last, current.manualCursor + 1) },
-        };
-      });
-      setRoundLeft(ROUND_MS);
+      setSessions((prev) => ({
+        ...prev,
+        [dataset]: { ...prev[dataset], manualCursor: (currentRound + 1) * phases },
+      }));
+      setRoundLeft(total);
       setClock((value) => value + 1);
     }, 100);
     return () => window.clearInterval(timer);
-  }, [clock, dataset, manualTape, roundIndex, roundOn, tab]);
+  }, [clock, dataset, manualTape, phases, roundIndex, roundOn, roundSeconds, tab]);
 
   const view = useMemo(() => {
     if (!tape) return null;
@@ -207,7 +239,7 @@ function WeekSession({
   }, [cursor, orders, symbols, tape, week.positionLimits]);
 
   useEffect(() => {
-    if (tab !== "trade" || !manualTape || !manualDone[dataset]) return;
+    if (level || tab !== "trade" || !manualTape || !manualDone[dataset]) return;
     const current = sessions[dataset];
     const played = replayTo(manualTape, current.manual, symbols, week.positionLimits, current.manualCursor);
     if (played.frame.fills.length === 0) return;
@@ -217,14 +249,14 @@ function WeekSession({
       if (prev.weeks[week.id]?.[field] === next.weeks[week.id]?.[field]) return prev;
       return next;
     });
-  }, [dataset, manualDone, manualTape, sessions, symbols, tab, week]);
+  }, [dataset, level, manualDone, manualTape, sessions, symbols, tab, week]);
 
   function openTab(next: Tab) {
     setTab(next);
     setPlaying(false);
     if (next !== "trade") {
       setRoundOn(false);
-      setRoundLeft(ROUND_MS);
+      setRoundLeft(roundSeconds > 0 ? roundSeconds * 1000 : 0);
     }
     if (next === "code") setCodeOn(true);
   }
@@ -233,7 +265,7 @@ function WeekSession({
     setDataset(next);
     setPlaying(false);
     setRoundOn(false);
-    setRoundLeft(ROUND_MS);
+    setRoundLeft(roundSeconds > 0 ? roundSeconds * 1000 : 0);
   }
 
   function moveCursor(next: number | ((current: number) => number)) {
@@ -258,35 +290,31 @@ function WeekSession({
 
   function startRound() {
     if (manualDone[dataset] || !manualTape) return;
-    setRoundLeft(ROUND_MS);
+    setRoundLeft(roundSeconds > 0 ? roundSeconds * 1000 : 0);
     setRoundOn(true);
     setClock((value) => value + 1);
   }
 
   function nextRound() {
     if (!manualTape || !roundOn || manualDone[dataset]) return;
-    const last = manualTape.length - 1;
-    if (session.manualCursor >= last) {
-      setRoundOn(false);
-      setRoundLeft(0);
-      setManualDone((prev) => ({ ...prev, [dataset]: true }));
+    const currentRound = Math.floor(session.manualCursor / phases);
+    const lastRound = Math.floor(manualTape.length / phases) - 1;
+    if (currentRound >= lastRound) {
+      finishRef.current();
       return;
     }
-    setSessions((prev) => {
-      const current = prev[dataset];
-      return {
-        ...prev,
-        [dataset]: { ...current, manualCursor: Math.min(last, current.manualCursor + 1) },
-      };
-    });
-    setRoundLeft(ROUND_MS);
+    setSessions((prev) => ({
+      ...prev,
+      [dataset]: { ...prev[dataset], manualCursor: (currentRound + 1) * phases },
+    }));
+    setRoundLeft(roundSeconds > 0 ? roundSeconds * 1000 : 0);
     setClock((value) => value + 1);
   }
 
   function resetManual() {
     setPlaying(false);
     setRoundOn(false);
-    setRoundLeft(ROUND_MS);
+    setRoundLeft(roundSeconds > 0 ? roundSeconds * 1000 : 0);
     setClock((value) => value + 1);
     setManualDone((prev) => ({ ...prev, [dataset]: false }));
     setSessions((prev) => ({
@@ -297,6 +325,7 @@ function WeekSession({
 
   function take(name: string, side: Side, price: number) {
     if (tab !== "trade" || !roundOn || manualDone[dataset]) return;
+    if (halt && halt.round === Math.floor(session.manualCursor / phases) && name === halt.symbol) return;
     setSessions((prev) => {
       const current = prev[dataset];
       const manual = current.manual.slice();
@@ -319,6 +348,23 @@ function WeekSession({
       limits: week.positionLimits,
       etf: week.etf ?? null,
     });
+  }
+
+  const grade =
+    level && tab === "trade" && manualTape && manualDone[dataset]
+      ? gradeTape(level, dataset, manualTape, session.manual)
+      : null;
+
+  function chooseLevel(id: string) {
+    const next = etfLevelById(id);
+    setLevelId(next.id);
+    setDataset("train");
+    setSessions({ train: blankSession(), test: blankSession() });
+    setPlaying(false);
+    setRoundOn(false);
+    setRoundLeft(next.seconds > 0 ? next.seconds * 1000 : 0);
+    setManualDone({ train: false, test: false });
+    setClock((value) => value + 1);
   }
 
   const scoreField: ScoreField =
@@ -367,21 +413,57 @@ function WeekSession({
             )}
           </div>
         </div>
+        {tab === "trade" && level && (
+          <div className="mb-3 flex flex-wrap gap-1">
+            {etfLevels.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={item.id === level.id ? buttonOnClass : buttonClass}
+                onClick={() => chooseLevel(item.id)}
+              >
+                {item.id} {item.name}
+                {marks[item.id]?.test ? " · ok" : ""}
+              </button>
+            ))}
+          </div>
+        )}
         {tab !== "guide" && (
-          <p className="mb-3 text-sm text-muted">
-            {tab === "trade"
-              ? dataset === "train"
-                ? "Six rounds, 30 seconds each. The book stays still while you click."
-                : "Six different rounds, 30 seconds each. Same rules, new books."
-              : dataset === "train"
-                ? "The long tape for code. Try the idea here."
-                : "The long tape for code. A day you have not been tuning on."}
-            {saved !== undefined && (
-              <span className="ml-3 font-mono text-ink">
-                Best {formatPnl(saved)}
-              </span>
+          <div className="mb-3 text-sm leading-relaxed text-muted">
+            <p>
+              {tab === "trade"
+                ? level
+                  ? level.blurb
+                  : dataset === "train"
+                    ? "Six rounds, 30 seconds each. The book stays still while you click."
+                    : "Six different rounds, 30 seconds each. Same rules, new books."
+                : dataset === "train"
+                  ? "The long tape for code. Try the idea here."
+                  : "The long tape for code. A day you have not been tuning on."}
+              {saved !== undefined && tab === "code" && (
+                <span className="ml-3 font-mono text-ink">Best {formatPnl(saved)}</span>
+              )}
+            </p>
+            {grade &&
+              (grade.passed ? (
+                <p className="mt-2 text-bid">
+                  {dataset === "test"
+                    ? "Level cleared."
+                    : "This train day clears the bar. The tick is the test day."}
+                </p>
+              ) : (
+                <div className="mt-2 space-y-1 text-ask">
+                  {grade.lines.map((line) => (
+                    <p key={line}>{line}</p>
+                  ))}
+                </div>
+              ))}
+            {grade && level?.id === "6" && grade.fundOnlyCents !== null && (
+              <p className="mt-2">
+                One unhedged fund share, held to the close, ends at {formatPnl(grade.fundOnlyCents)}.
+              </p>
             )}
-          </p>
+          </div>
         )}
         {tab === "guide" &&
           (week.kind === "etf" ? (
@@ -450,10 +532,10 @@ function WeekSession({
               rounds={
                 tab === "trade"
                   ? {
-                      round: cursor + 1,
-                      rounds: tape.length,
+                      round: roundIndex + 1,
+                      rounds: roundCount,
                       secondsLeft: roundLeft,
-                      seconds: ROUND_MS / 1000,
+                      seconds: roundSeconds,
                       running: roundOn,
                       done: manualDone[dataset],
                       onStart: startRound,
@@ -461,6 +543,9 @@ function WeekSession({
                     }
                   : null
               }
+              showBanner={level ? level.showBanner : true}
+              showHedge={level ? level.showHedge : true}
+              haltedSymbol={halt && halt.round === roundIndex ? halt.symbol : null}
             />
           </div>
         )}

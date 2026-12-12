@@ -64,6 +64,9 @@ export function Desk({
   onScrub,
   onReset,
   rounds = null,
+  showBanner = true,
+  showHedge = true,
+  haltedSymbol = null,
 }: {
   week: WeekDefinition;
   tape: Tick[];
@@ -85,6 +88,9 @@ export function Desk({
   onScrub: (index: number) => void;
   onReset: () => void;
   rounds?: RoundClock | null;
+  showBanner?: boolean;
+  showHedge?: boolean;
+  haltedSymbol?: string | null;
 }) {
   const tick = tape[Math.min(cursor, tape.length - 1)];
   const primary = week.etf?.fund ?? week.products[0]?.symbol ?? "";
@@ -166,13 +172,20 @@ export function Desk({
             value={`${frame.positions[primary] ?? 0} / ${week.positionLimits[primary] ?? 0}`}
           />
         </div>
-        <div
-          className="border border-line bg-panel px-3 py-2 text-sm leading-relaxed"
-          style={{ borderLeftWidth: 3, borderLeftColor: "#d6b25e" }}
-        >
-          {banner}
-          {hedge && <p className="mt-1 font-mono text-xs text-gold">{hedge}</p>}
-        </div>
+        {(showBanner || showHedge || haltedSymbol) && (
+          <div
+            className="border border-line bg-panel px-3 py-2 text-sm leading-relaxed"
+            style={{ borderLeftWidth: 3, borderLeftColor: "#d6b25e" }}
+          >
+            {showBanner && banner}
+            {showHedge && hedge && <p className="mt-1 font-mono text-xs text-gold">{hedge}</p>}
+            {haltedSymbol && (
+              <p className={showBanner || showHedge ? "mt-1" : undefined}>
+                {haltedSymbol} is halted this round. Skip it. A fund trade cannot be hedged.
+              </p>
+            )}
+          </div>
+        )}
         <PriceChart
           points={model.points}
           markers={model.markers}
@@ -275,14 +288,19 @@ export function Desk({
         qty={qty}
         resting={frame.resting}
         interactive={interactive}
+        halted={haltedSymbol === symbol}
         hint={
-          rounds
-            ? rounds.done
-              ? "The six rounds are over. Reset the day to trade them again."
-              : rounds.running
-                ? undefined
-                : "Press Start. This book stays still for 30 seconds."
-            : undefined
+          haltedSymbol === symbol
+            ? undefined
+            : rounds
+              ? rounds.done
+                ? "The rounds are over. Reset the day to trade them again."
+                : rounds.running
+                  ? undefined
+                  : rounds.seconds > 0
+                    ? "Press Start. This book stays still until the clock runs out."
+                    : "Press Start. The book stays until you move on."
+              : undefined
         }
         onSymbol={onSymbol}
         onQty={onQty}
