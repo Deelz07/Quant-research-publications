@@ -1,4 +1,5 @@
 import { buttonClass, buttonOnClass } from "../lib/styles.ts";
+import { etfLevels } from "./etfLevels.ts";
 import { Downloads, Section } from "./TutorialGuide.tsx";
 
 export function EtfGuide({
@@ -71,11 +72,25 @@ export function EtfGuide({
           clock.
         </p>
         <p>
-          You can finish the week without the Code tab. The template buys the fund when it is at least 0.50 cheap and
+          The trade tab is eight levels. Each one adds a bar, and the test day is the tick. You can finish the week
+          without the Code tab. The template buys the fund when it is at least 0.50 cheap and
           sells one of each stock with it. It does the opposite when the fund is 0.50 rich. The number to change is
           0.50. A smaller number trades more often and pays away more of the spread. The desk still enforces the limit
           of 20, even if the code asks for more.
         </p>
+      </Section>
+      <Section n="06" title="Eight levels">
+        <p>Work from the top. Train is practice. Clearing the test day ticks the level.</p>
+        <ol className="space-y-2">
+          {etfLevels.map((level) => (
+            <li key={level.id}>
+              <span className="font-mono text-gold">
+                {level.id} {level.name}.
+              </span>{" "}
+              {level.skill}
+            </li>
+          ))}
+        </ol>
       </Section>
       <div className="mt-8 flex flex-wrap gap-2">
         <button type="button" className={buttonOnClass} onClick={onTrade}>

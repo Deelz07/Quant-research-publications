@@ -42,7 +42,7 @@ export const weeks: WeekDefinition[] = [
     id: "etf",
     title: "ETF arbitrage",
     status: "open",
-    teaser: "A fund and the three stocks inside it. Trade the gap, then hedge it.",
+    teaser: "Eight levels on a fund and the three stocks inside it. Trade the gap, then hedge it.",
     duration: "One session",
     products: [
       { symbol: "FUND", name: "The basket, in one share" },

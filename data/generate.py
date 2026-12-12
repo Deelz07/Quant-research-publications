@@ -192,6 +192,65 @@ def manual_etf(path: Path, fund_mids: list[int]) -> None:
     print(f"{path.relative_to(ROOT.parent.parent)}  rounds=6  wide={wide}")
 
 
+def click_rounds(path: Path, specs: list[dict[str, int]], fade: bool = False) -> None:
+    """Six (or twelve, if the quote fades) frozen books for one ETF level.
+
+    Each spec is premium in cents, plus optional tech, half, gap, and a first size.
+    Stocks other than TECH stay at 40 and 30 so a TECH path is the only drift.
+    """
+    if len(specs) != 6:
+        raise SystemExit(f"{path} needs 6 rounds")
+    rows: list[list[object]] = []
+    timestamp = 1
+    for spec in specs:
+        bank = spec.get("bank", 4000)
+        energy = spec.get("energy", 3000)
+        tech = spec.get("tech", 5000)
+        premium = spec["premium"]
+        half = spec.get("half", 5)
+        gap = spec.get("gap", 5)
+        touch = spec.get("touch", 20)
+        depth = [touch, max(touch, 12), max(touch, 8), touch, max(touch, 12), max(touch, 8)]
+        nav = bank + energy + tech
+        fund = nav + premium
+
+        def emit(fund_mid: int, fund_depth: list[int], stamp: int) -> None:
+            for name, mid in (("BANK", bank), ("ENERGY", energy), ("TECH", tech)):
+                rows.append(row(stamp, name, mid, half, gap, depth))
+            rows.append(row(stamp, "FUND", fund_mid, half, gap, fund_depth))
+
+        emit(fund, depth, timestamp)
+        timestamp += 1
+        if fade:
+            # The side you want gets 0.10 worse and the touch shrinks to 4.
+            nudged = fund + 10 if premium < 0 else fund - 10 if premium > 0 else fund
+            faded = [4, depth[1], depth[2], 4, depth[4], depth[5]]
+            emit(nudged, faded, timestamp)
+            timestamp += 1
+    write(path, rows)
+    print(f"{path.relative_to(ROOT.parent.parent)}  rounds=6  fade={fade}")
+
+
+def assert_moving_stock(specs: list[dict[str, int]], label: str) -> None:
+    """A hedged share must finish up, and a fund-only share must finish down."""
+    entry = next(spec for spec in specs if abs(spec["premium"]) >= 45)
+    last = specs[-1]
+
+    def nav(spec: dict[str, int]) -> int:
+        return spec.get("bank", 4000) + spec.get("energy", 3000) + spec.get("tech", 5000)
+
+    entry_mid = nav(entry) + entry["premium"]
+    last_mid = nav(last) + last["premium"]
+    if entry["premium"] < 0:
+        hedged = -entry["premium"] - 20 + last["premium"]
+        naked = last_mid - (entry_mid + 5)
+    else:
+        hedged = entry["premium"] - 20 - last["premium"]
+        naked = (entry_mid - 5) - last_mid
+    if hedged <= 0 or naked >= 0:
+        raise SystemExit(f"{label} teaches the wrong lesson (hedged={hedged}, naked={naked})")
+
+
 def main() -> None:
     tutorial(7, 2000, ROOT / "tutorial" / "train.csv")
     tutorial(8, 2000, ROOT / "tutorial" / "test.csv")
@@ -216,6 +275,100 @@ def main() -> None:
     manual_etf(
         ROOT / "etf" / "manual-test.csv",
         [12_015, 12_090, 12_000, 11_930, 11_992, 12_000],
+    )
+    # Levels 1–4 reuse the manuals above. Later levels need their own books.
+    # Level 5: touch is 8 and the next price is 0.10 worse, so a 0.45 gap dies on the second lot.
+    level5 = {"half": 5, "gap": 10, "touch": 8}
+    click_rounds(
+        ROOT / "etf" / "level-5-train.csv",
+        [
+            {**level5, "premium": -10},
+            {**level5, "premium": -45},
+            {**level5, "premium": 0},
+            {**level5, "premium": 80},
+            {**level5, "premium": 10},
+            {**level5, "premium": 0},
+        ],
+    )
+    click_rounds(
+        ROOT / "etf" / "level-5-test.csv",
+        [
+            {**level5, "premium": 10},
+            {**level5, "premium": 45},
+            {**level5, "premium": 0},
+            {**level5, "premium": -80},
+            {**level5, "premium": -15},
+            {**level5, "premium": 0},
+        ],
+    )
+    # Level 6: TECH walks far enough that an unhedged fund loses and a hedge wins.
+    level6_train = [
+        {"premium": -10, "tech": 5000},
+        {"premium": -80, "tech": 4970},
+        {"premium": 0, "tech": 4900},
+        {"premium": 15, "tech": 4850},
+        {"premium": 10, "tech": 4820},
+        {"premium": 0, "tech": 4800},
+    ]
+    level6_test = [
+        {"premium": 10, "tech": 5000},
+        {"premium": 80, "tech": 5030},
+        {"premium": 0, "tech": 5100},
+        {"premium": -15, "tech": 5150},
+        {"premium": -10, "tech": 5180},
+        {"premium": 0, "tech": 5200},
+    ]
+    assert_moving_stock(level6_train, "level 6 train")
+    assert_moving_stock(level6_test, "level 6 test")
+    click_rounds(ROOT / "etf" / "level-6-train.csv", level6_train)
+    click_rounds(ROOT / "etf" / "level-6-test.csv", level6_test)
+    # Level 7: five wide rounds, then the fund quote fades on the second tick of each round.
+    click_rounds(
+        ROOT / "etf" / "level-7-train.csv",
+        [
+            {"premium": -80},
+            {"premium": -10},
+            {"premium": 70},
+            {"premium": -60},
+            {"premium": 90},
+            {"premium": 75},
+        ],
+        fade=True,
+    )
+    click_rounds(
+        ROOT / "etf" / "level-7-test.csv",
+        [
+            {"premium": 85},
+            {"premium": 12},
+            {"premium": -70},
+            {"premium": 65},
+            {"premium": -90},
+            {"premium": -80},
+        ],
+        fade=True,
+    )
+    # Level 8: one juicy round is a trap because a stock will be halted in the app.
+    click_rounds(
+        ROOT / "etf" / "level-8-train.csv",
+        [
+            {"premium": -80},
+            {"premium": 75},
+            {"premium": 0},
+            {"premium": 80},
+            {"premium": -10},
+            {"premium": 0},
+        ],
+    )
+    click_rounds(
+        ROOT / "etf" / "level-8-test.csv",
+        [
+            {"premium": 80},
+            {"premium": 10},
+            {"premium": 0},
+            {"premium": -75},
+            {"premium": -80},
+            {"premium": 0},
+        ],
     )
 
 

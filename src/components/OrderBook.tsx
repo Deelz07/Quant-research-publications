@@ -11,6 +11,7 @@ export function OrderBook({
   resting,
   interactive,
   hint,
+  halted = false,
   onSymbol,
   onQty,
   onTake,
@@ -23,6 +24,7 @@ export function OrderBook({
   resting: RestingOrder[];
   interactive: boolean;
   hint?: string;
+  halted?: boolean;
   onSymbol: (symbol: string) => void;
   onQty: (qty: number) => void;
   onTake: (symbol: string, side: Side, price: number) => void;
@@ -89,35 +91,44 @@ export function OrderBook({
         </div>
       </div>
       <div className="border-t border-line">
-        {asks.map((level) => (
-          <LevelButton
-            key={`ask-${level.price}`}
-            side="ask"
-            price={level.price}
-            size={level.size}
-            width={(level.size / maxSize) * 100}
-            yours={yours("sell", level.price)}
-            disabled={!interactive}
-            onClick={() => onTake(symbol, "buy", level.price)}
-          />
-        ))}
-        <div className="border-y border-line px-3 py-1 text-center font-mono text-[11px] text-dim">
-          {book && book.asks[0] && book.bids[0]
-            ? `spread ${formatMoney(book.asks[0].price - book.bids[0].price)}`
-            : "no book"}
-        </div>
-        {bids.map((level) => (
-          <LevelButton
-            key={`bid-${level.price}`}
-            side="bid"
-            price={level.price}
-            size={level.size}
-            width={(level.size / maxSize) * 100}
-            yours={yours("buy", level.price)}
-            disabled={!interactive}
-            onClick={() => onTake(symbol, "sell", level.price)}
-          />
-        ))}
+        {halted ? (
+          <p className="px-3 py-6 text-sm leading-relaxed text-muted">
+            Halted this round. A fund trade cannot be hedged, so the round is a skip.
+          </p>
+        ) : null}
+        {!halted &&
+          asks.map((level) => (
+            <LevelButton
+              key={`ask-${level.price}`}
+              side="ask"
+              price={level.price}
+              size={level.size}
+              width={(level.size / maxSize) * 100}
+              yours={yours("sell", level.price)}
+              disabled={!interactive}
+              onClick={() => onTake(symbol, "buy", level.price)}
+            />
+          ))}
+        {!halted && (
+          <div className="border-y border-line px-3 py-1 text-center font-mono text-[11px] text-dim">
+            {book && book.asks[0] && book.bids[0]
+              ? `spread ${formatMoney(book.asks[0].price - book.bids[0].price)}`
+              : "no book"}
+          </div>
+        )}
+        {!halted &&
+          bids.map((level) => (
+            <LevelButton
+              key={`bid-${level.price}`}
+              side="bid"
+              price={level.price}
+              size={level.size}
+              width={(level.size / maxSize) * 100}
+              yours={yours("buy", level.price)}
+              disabled={!interactive}
+              onClick={() => onTake(symbol, "sell", level.price)}
+            />
+          ))}
       </div>
       <p className="px-3 py-2 text-xs leading-relaxed text-muted">
         {hint ??
@@ -134,7 +145,7 @@ export function OrderBook({
           ))}
         </ul>
       )}
-      {interactive && (
+      {interactive && !halted && (
         <details className="border-t border-line px-3 py-2 text-xs text-muted">
           <summary className="cursor-pointer text-ink">Leave a resting order</summary>
           <p className="mt-2 leading-relaxed">
